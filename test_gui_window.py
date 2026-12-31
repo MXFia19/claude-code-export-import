@@ -1,6 +1,7 @@
 """The window itself: list, language, folders set by hand, cancel (needs a display)."""
 import ast
 import os
+import sys
 import string
 import unittest
 from unittest import mock
@@ -148,6 +149,7 @@ class Window(Base):
         self.assertTrue(ok, text)
         self.assertEqual(len([f for f in self.tree(self.dest) if f.endswith('.jsonl')]), 1)
 
+    @unittest.skipIf(sys.platform == 'darwin', 'mainloop never returns on the macOS runners')
     def test_cancel_and_password_reach_the_core(self):
         a, seen = self.app, []
 

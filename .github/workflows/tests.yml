@@ -12,6 +12,7 @@ jobs:
     # suite has to run on all three -- a bug that only shows up on Linux is
     # exactly the class of bug this tool exists to avoid.
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
