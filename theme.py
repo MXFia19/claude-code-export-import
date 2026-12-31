@@ -77,7 +77,7 @@ def apply(root, dark):
     """Style everything ttk under root; returns the palette, for the plain tk widgets."""
     c = DARK if dark else LIGHT
     px = scale(root)
-    base = tkfont.nametofont('TkDefaultFont', root=root)
+    base = tkfont.Font(root=root, name='TkDefaultFont', exists=True)
     family = base.actual('family')
     size = 10 if sys.platform == 'win32' else abs(base.actual('size')) or 10
     fonts = root.__dict__.setdefault('_fonts', {})

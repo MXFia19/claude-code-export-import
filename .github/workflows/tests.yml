@@ -21,6 +21,12 @@ jobs:
           # 3.8 is not available on the arm64 macOS runners
           - os: macos-latest
             python: '3.8'
+          # nor on the latest Ubuntu
+          - os: ubuntu-latest
+            python: '3.8'
+        include:
+          - os: ubuntu-22.04
+            python: '3.8'
 
     steps:
       - uses: actions/checkout@v4
