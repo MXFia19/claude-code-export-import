@@ -150,7 +150,7 @@ copy; **Bring back** imports them again, unchanged and under the same id.
 
 #### Web pages
 
-**Save as a web page** (Export page) writes the conversation as one `.html` file, to
+**Save as a web page** (Export and Backup pages) writes the conversation as one `.html` file, to
 read without Claude. Tools show as one line each; their results are left out. Read
 it before sharing it: it holds whatever was said.
 

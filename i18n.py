@@ -112,10 +112,11 @@ FR = {
     "{n} session(s) are now in:\n{path}": "{n} session(s) enregistrée(s) dans :\n{path}",
     # backup, import list, web pages
     "Backup": "Sauvegarde",
-    "Save as a web page…": "Enregistrer en page web…",
+    "Save as a web page…": "Page web…",
     "Save as a web page": "Enregistrer en page web",
     "Folder to save the web pages": "Dossier où enregistrer les pages web",
     "You": "Toi",
+    "Summary of the earlier conversation": "Résumé de la conversation précédente",
     "Saved": "Enregistré",
     "The conversation can now be read in any browser:\n{path}":
         "La conversation se lit maintenant dans n'importe quel navigateur :\n{path}",

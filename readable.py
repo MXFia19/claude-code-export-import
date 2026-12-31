@@ -52,7 +52,7 @@ def _said(o):
             text = core._WRAPPING.sub('', b.get('text') or '').strip()
             if '<wake' in text:
                 text = '\n\n'.join(html.unescape(t) for t in core._asked_in_wake(text))
-            if text and not text.startswith(('<task-notification', '<local-command', '<command-', 'Caveat: ')):
+            if text and not text.startswith(('<task-notification', '<agent-message', '[Image: source:', '<local-command', '<command-', 'Caveat: ')):
                 out.append(_markup(text))
         elif kind == 'image':
             out.append('<p class="t">[image]</p>')
@@ -66,34 +66,68 @@ def _said(o):
     return out
 
 
-def write_page(jsonl, out, title, you='You', lang='en'):
-    """Write the page; returns how many messages it holds. Goes line by line: some
-    transcripts are close to a gigabyte."""
+def _entry(o):
+    """The entry as (who, [html]), or None when nobody said anything in it."""
+    if not isinstance(o, dict) or o.get('isSidechain') or o.get('isCompactSummary'):
+        return None
+    who, notice = o.get('type'), o.get('isMeta')
+    if who == 'attachment':              # typed while Claude was working
+        a = o.get('attachment') or {}
+        if a.get('type') != 'queued_command' or a.get('commandMode') != 'prompt':
+            return None
+        who, notice, o = 'user', a.get('isMeta'), {'message': {'content': a.get('prompt')}}
+    if who not in ('user', 'assistant'):
+        return None
+    # in a cloud project, requests come inside notices of the harness
+    if notice and '<wake' not in str((o.get('message') or {}).get('content')):
+        return None
+    said = _said(o)
+    return (who, said) if said else None
+
+
+def _summary(o):
+    """The text a compacted conversation goes on from."""
+    text = core._text(o) if isinstance(o, dict) and o.get('type') == 'user' else ''
+    return text if o and (o.get('isCompactSummary') or text.startswith(core.CONTINUED)) else ''
+
+
+def write_page(src, out, title, you='You', lang='en', last=None,
+               earlier='Summary of the earlier conversation'):
+    """Write the page of a transcript, or of a bundle; returns how many messages it holds.
+    last: when it was last used, in ms. Goes line by line: some transcripts are close to
+    a gigabyte."""
     part = os.path.join(os.path.dirname(os.path.abspath(out)), uuid.uuid4().hex[:12] + '.part')
-    speaker, n, title = None, 0, html.escape(title or 'Claude Code')
+    speaker, asked, n, title = None, False, 0, html.escape(title or 'Claude Code')
     try:
         with core.disk_full_guard(os.path.dirname(os.path.abspath(out))), \
-                open(jsonl, encoding='utf-8', errors='replace') as src, open(part, 'w', encoding='utf-8') as fh:
+                core.open_source(src) as source, source.open(source.name) as lines, \
+                open(part, 'w', encoding='utf-8') as fh:
             fh.write(f'<!DOCTYPE html>\n<html lang="{lang}"><meta charset="utf-8">'
                      '<meta name="viewport" content="width=device-width">'
                      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
                      f'<title>{title}</title><style>{STYLE}</style>\n<header><h1>{title}</h1>'
-                     f'<p>{time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(jsonl)))}</p></header>\n')
-            for ln in src:
-                core.job.advance(len(ln))
+                     f'<p>{time.strftime("%Y-%m-%d", time.localtime(last / 1000 if last else os.path.getmtime(src)))}</p></header>\n')
+            for raw in lines:
+                core.job.advance(len(raw))
                 try:
-                    o = json.loads(ln)
+                    o = json.loads(raw.decode('utf-8', 'replace'))
                 except ValueError:
                     continue
-                if not isinstance(o, dict) or o.get('type') not in ('user', 'assistant') or o.get('isMeta') \
-                        or o.get('isSidechain') or o.get('isCompactSummary'):
+                summary = _summary(o)
+                if summary:
+                    if not asked:        # what it sums up is not in the file (a cloud session)
+                        fh.write('</section>\n' if speaker else '')
+                        speaker = None
+                        fh.write(f'<details><summary>{html.escape(earlier)}</summary>{_markup(summary)}</details>\n')
                     continue
-                said = _said(o)
-                if not said:
+                entry = _entry(o)
+                if not entry:
                     continue
-                if o['type'] != speaker:
+                who, said = entry
+                asked = asked or who == 'user'
+                if who != speaker:
                     fh.write('</section>\n' if speaker else '')
-                    speaker = o['type']
+                    speaker = who
                     fh.write('<section class="u"><h2>%s</h2>' % html.escape(you) if speaker == 'user'
                              else '<section><h2>Claude</h2>')
                     n += 1

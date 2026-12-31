@@ -626,22 +626,30 @@ class App(ttk.Frame):
                 size=sum(r["size"] for r in rows), protect=True)
 
     def _do_page(self):
-        """The selected conversations as web pages, to read without Claude."""
+        self._save_pages([(r["jsonl"], r["title"], r["cli_id"], r["last"])
+                          for r in (self.rows[int(i)] for i in _picked(self.tv))])
+
+    def _do_backup_page(self):
+        """From this computer when the session is there: it is the latest version."""
+        self._save_pages([(r["jsonl"] or r["zip"], r["title"], r["id"], r["last"]) for r in self._picked_backup()])
+
+    def _save_pages(self, rows):
+        """Conversations [(transcript or .zip, title, id, last used)] as web pages, to read
+        without Claude."""
         if self._busy:
             return
-        rows = [self.rows[int(i)] for i in _picked(self.tv)]
         if not rows:
             messagebox.showinfo(tr("Pick a session"), tr("Select one or more sessions first (or Select all)."))
             return
         if len(rows) == 1:
             out = self._ask("asksaveasfilename", "save", title=tr("Save as a web page"), defaultextension=".html",
-                            initialfile=_safe_name(rows[0]["title"], rows[0]["cli_id"][:8]) + ".html",
+                            initialfile=_safe_name(rows[0][1], rows[0][2][:8]) + ".html",
                             filetypes=[(tr("Web page"), "*.html")])
             folder, todo = os.path.dirname(out or ""), [(rows[0], out)]
         else:
             folder, todo, used = self._ask("askdirectory", "save", title=tr("Folder to save the web pages")), [], set()
             for r in rows if folder else ():
-                base = _safe_name(r["title"], r["cli_id"][:8])
+                base = _safe_name(r[1], r[2][:8])
                 name, n = base, 2
                 while name.lower() in used or os.path.exists(os.path.join(folder, name + ".html")):
                     name, n = f"{base}-{n}", n + 1
@@ -649,15 +657,20 @@ class App(ttk.Frame):
                 todo.append((r, os.path.join(folder, name + ".html")))
         if not folder or not self._destination_ok(folder, []):
             return
+        go, password = self._unlock([r[0] for r in rows if r[0].lower().endswith(".zip")])
+        if not go:
+            return
 
         def write(_args):
-            for r, path in todo:
-                print(f"{r['title']}  ->  {path}")
-                readable.write_page(r["jsonl"], path, r["title"], tr("You"), i18n.lang)
+            for (src, title, sid, last), path in todo:
+                print(f"{title or sid}  ->  {path}")
+                readable.write_page(src, path, title, tr("You"), i18n.lang, last,
+                                    tr("Summary of the earlier conversation"))
         self._busy_run(lambda: _run(write, {}), "Saved",
                        tr("The conversation can now be read in any browser:\n{path}").format(
                            path=todo[0][1] if len(todo) == 1 else folder),
-                       size=sum(os.path.getsize(r["jsonl"]) for r in rows))
+                       size=sum(core.bundle_size(r[0]) if r[0].lower().endswith(".zip") else os.path.getsize(r[0])
+                                for r in rows), password=password)
 
     def _export_many(self, rows, folder, store):
         def export_each(_args):
@@ -1053,6 +1066,8 @@ class App(ttk.Frame):
     def _build_backup(self, t):
         self._head(t, "Backup", "Keep a copy of your sessions on another drive. Only what changed is written again.")
         self.btn_backup = self._export_bar(t, "Update the backup", self._do_backup)
+        self.btn_backup_page = ttk.Button(self.btn_backup.master, text="Save as a web page…", command=self._do_backup_page)
+        self.btn_backup_page.pack(side="left")
         self.backup_var = tk.StringVar(value=(self._prefs or {}).get("backup_dir", ""))
         self._field(t, "Backup folder:", self.backup_var, self._pick_backup)
 
@@ -1108,7 +1123,9 @@ class App(ttk.Frame):
             text = names[states[0]] if len(set(states)) == 1 else \
                 tr("{n} of {total} up to date").format(n=states.count("saved"), total=len(states))
             return text, _when(max(r["last"] or 0 for r in group)), _size(sum(r["size"] for r in group))
-        _fill(self.backup_tv, [(r["id"], r["title"] or tr("(untitled)") + "  …" + r["id"][-5:], r) for r in rows], values)
+        _fill(self.backup_tv, [(r["id"], r["title"] or tr("(untitled)") + "  …" + r["id"][-5:], r) for r in rows], values,
+              # the folder of a cloud session is the one picked when it was downloaded
+              lambda r: tr("Cloud sessions") if r.get("cloud") else _project_folder(r["cwd"]))
         self._show_empty(self.backup_tv)
         self._count_backup()
 
@@ -1712,8 +1729,8 @@ class App(ttk.Frame):
     def _set_busy(self, busy):
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for b in (self.btn_export, self.btn_page, self.btn_cloud, self.btn_import, self.btn_backup, self.btn_free,
-                  self.btn_export_all, self.btn_preview, self.btn_import_all):
+        for b in (self.btn_export, self.btn_page, self.btn_cloud, self.btn_import, self.btn_backup, self.btn_backup_page,
+                  self.btn_free, self.btn_export_all, self.btn_preview, self.btn_import_all):
             b.configure(state=state)
         self.btn_cancel.configure(state="normal" if busy else "disabled")
 

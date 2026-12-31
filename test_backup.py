@@ -22,7 +22,7 @@ SID = '11111111-2222-3333-4444-555555555555'
 
 
 def line(kind, content, uid, **kw):
-    return json.dumps({'type': kind, 'uuid': uid, 'cwd': '/w/proj', 'message': {'role': kind, 'content': content}, **kw})
+    return json.dumps({'type': kind, 'uuid': uid, 'cwd': '/w/proj', 'timestamp': '2026-03-04T10:00:00.000Z', 'message': {'role': kind, 'content': content}, **kw})
 
 
 class Case(Base):
@@ -196,6 +196,9 @@ class Twice(Case):
                 return self.say(csp.export_cloud, cid, '/w/proj', out, ('claude', {}, {}), claude_home=self.home2)
         pull('t1')
         self.assertEqual(csp.cloud_bundles(self.tmp), {cid: out})
+        info = csp.bundle_info(out)
+        self.assertTrue(info['cloud'])
+        self.assertEqual(time.gmtime(info['last'] / 1000)[:3], (2026, 3, 4), 'when it was said, not downloaded')
         with csp.open_source(out) as src:
             self.assertNotIn('No response requested', ''.join(src.lines()))
         self.assertIn('unchanged', pull('t2'))
@@ -204,6 +207,11 @@ class Twice(Case):
 
 
 class Info(Case):
+    def test_a_summary_is_not_a_title(self):
+        said = [line('user', 'This session is being continued from a previous conversation...', '1'),
+                line('user', 'notes', '2', isCompactSummary=True), line('user', 'my question', '3')]
+        self.assertEqual(csp.first_user_message(said), 'my question')
+
     def test_bundle_info(self):
         z = os.path.join(self.tmp, 'a.zip')
         self.say(csp.do_export, argparse.Namespace(src=self.jsonl, out=z, app_store=None, dry_run=False))
@@ -234,13 +242,38 @@ class Page(Case):
         for want in ('&lt;script&gt;', '<strong>bold</strong>', 'x &lt; 1', '<code>y</code>', 'Bash – rm &quot;x&quot;',
                      'T &lt;1&gt;', 'Done.', "default-src 'none'"):
             self.assertIn(want, page)
+        z, again = os.path.join(self.tmp, 'a.zip'), os.path.join(self.tmp, 'q.html')
+        self.say(csp.do_export, argparse.Namespace(src=self.jsonl, out=z, app_store=None, dry_run=False))
+        readable.write_page(z, again, 'T <1>', 'Me', 'en', os.path.getmtime(self.jsonl) * 1000)
+        with open(again, encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), page, 'the same from a bundle')
         for leaves in ('secret thought', 'raw output', 'hidden note'):
+            self.assertNotIn(leaves, page)
+
+
+    def test_what_the_person_said_is_all_there(self):
+        wake = ('<wake reason="x"><message trigger="true" from="human">from a &lt;project&gt;</message>'
+                '<message from="human">older history</message></wake>')
+        queued = [json.dumps({'type': 'attachment', 'uuid': m, 'attachment': {
+            'type': 'queued_command', 'commandMode': m, 'prompt': p}})
+            for m, p in (('prompt', 'typed meanwhile'), ('task-notification', '<task-notification>job'))]
+        summary = csp.CONTINUED + ' that ran out of context.'
+        with open(self.jsonl, 'w', encoding='utf-8') as fh:
+            fh.write('\n'.join([line('assistant', 'kept from before', '9'), line('user', summary + ' First part', '0'), line('user', wake, '1', isMeta=True)] + queued
+                               + [line('assistant', 'ok', '2'), line('user', summary + ' Second part', '3')]))
+        out = os.path.join(self.tmp, 'p.html')
+        readable.write_page(self.jsonl, out, 'T')
+        with open(out, encoding='utf-8') as fh:
+            page = fh.read()
+        for want in ('from a &lt;project&gt;', 'typed meanwhile', '<details>', 'First part'):
+            self.assertIn(want, page)
+        for leaves in ('older history', 'job', 'Second part'):
             self.assertNotIn(leaves, page)
 
 
 class Pages(Window):
     def rows(self):
-        return [{'id': i, 'title': i, 'cwd': '/w/p', 'jsonl': i, 'zip': i + '.zip', 'last': 1, 'size': 10, 'state': s}
+        return [{'id': i, 'title': i, 'cwd': '/w/p', 'jsonl': None if s == 'only' else i, 'zip': i + '.zip', 'last': 1, 'size': 10, 'state': s}
                 for i, s in (('a', 'saved'), ('b', 'changed'), ('c', 'only'))]
 
     def test_only_saved_sessions_can_be_removed_and_only_with_claude_closed(self):
@@ -264,6 +297,19 @@ class Pages(Window):
             with mock.patch.object(backup, 'remove') as remove:
                 self.assertTrue(run.call_args[0][0]()[0])
             self.assertEqual([c[0][0]['id'] for c in remove.call_args_list], ['a'])
+
+    def test_pages_from_the_backup(self):
+        a = self.app
+        a._show_backup(self.rows())
+        a.backup_tv.selection_set(['b', 'c'])
+        with mock.patch.object(a, '_save_pages') as save:
+            a._do_backup_page()
+        self.assertEqual([r[0] for r in save.call_args[0][0]], ['b', 'c.zip'], 'the .zip only when it is all there is')
+
+    def test_cloud_sessions_have_their_own_group(self):
+        a = self.app
+        a._show_backup([{**r, 'cloud': r['state'] == 'only'} for r in self.rows() + [{**self.rows()[2], 'id': 'd'}]])
+        self.assertEqual(len(a.backup_tv.get_children()), 2)
 
     def test_import_list(self):
         a, z = self.app, os.path.join(self.tmp, 'x.zip')

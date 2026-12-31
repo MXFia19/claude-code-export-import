@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Backup page**: keeps a folder up to date, says what it is missing, frees space on
   this computer once the copy is checked byte for byte, and brings sessions back
   unchanged.
-- **Save as a web page**: a conversation as one `.html` file, without Claude.
+- **Save as a web page**: a conversation as one `.html` file, without Claude,
+  from the Export page or, for sessions only in the backup too, from the Backup page.
 - The Import page shows what each `.zip` holds, and skips the sessions already on
   the computer (`import --skip-existing`).
 - Warns when Claude is open during an import; dialogs reopen in the last folder.
@@ -48,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sessions are no longer named after the summary of a compacted conversation.
+- A cloud session keeps the date of its last message instead of the download's, and
+  has a group of its own on the Backup page.
 - Remote Control sessions, which have nothing in the cloud, are named as such
   instead of counting as failures, and are not tried again.
 - "Choose in Claude Code…" checks that the folder is a clean git checkout first.

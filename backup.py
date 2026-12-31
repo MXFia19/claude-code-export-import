@@ -32,7 +32,7 @@ def sessions(folder, claude_home=None, app_store=None):
         title = known.get('title')
         if title in (None, '', '(untitled)'):
             with open(path, encoding='utf-8', errors='replace') as fh:
-                title = core.first_user_message(itertools.islice(fh, 200))
+                title = core.first_user_message(itertools.islice(fh, 5000))
         rows[sid] = {'id': sid, 'title': title, 'cwd': known.get('cwd') or cwd, 'jsonl': path, 'zip': bundle,
                      'last': known.get('last') or int(os.path.getmtime(path) * 1000), 'size': core.session_size(path),
                      'state': 'new' if not os.path.isfile(bundle) else

@@ -34,7 +34,7 @@ Usage:
 This is an unofficial tool that manipulates undocumented local files. It is not
 affiliated with or endorsed by Anthropic. Back up ~/.claude before using it.
 """
-import argparse, contextlib, errno, getpass, json, os, re, sys, shutil, subprocess, threading, zipfile, zlib, uuid, tempfile, time, glob, html, hashlib, itertools
+import argparse, calendar, contextlib, errno, getpass, json, os, re, sys, shutil, subprocess, threading, zipfile, zlib, uuid, tempfile, time, glob, html, hashlib, itertools
 try:
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
@@ -509,7 +509,8 @@ def bundle_info(path):
     except (StopIteration, OverflowError) + _UNREADABLE:
         return None
     meta = read_meta(path)
-    return {'id': os.path.splitext(main.filename)[0], 'cwd': meta.get('cwd'), 'encrypted': encrypted, 'last': last,
+    return {'id': os.path.splitext(main.filename)[0], 'cloud': bool(meta.get('cloudSessionId')), 'cwd': meta.get('cwd'),
+            'encrypted': encrypted, 'last': last,
             'title': meta.get('customTitle') or meta.get('title') or meta.get('aiTitle') or meta.get('firstUserMessage'),
             'size': sum(i.file_size for i in infos)}
 
@@ -595,6 +596,10 @@ def claude_folder_holding(path, claude_home=None, app_store=None):
     return None
 
 
+# how the summary Claude Code opens a compacted conversation with begins
+CONTINUED = "This session is being continued from a previous conversation"
+
+
 def first_user_message(lines, limit=60):
     """The first thing the user actually said -- the last resort for a title,
     before falling back to the folder name (which produces several sessions all
@@ -604,12 +609,13 @@ def first_user_message(lines, limit=60):
             o = json.loads(ln)
         except Exception:
             continue
-        if o.get("type") != "user":
+        if o.get("type") != "user" or o.get("isMeta") or o.get("isCompactSummary"):
             continue
         c = (o.get("message") or {}).get("content")
         if isinstance(c, list):
             c = " ".join(x.get("text", "") for x in c if isinstance(x, dict))
-        if isinstance(c, str) and c.strip() and not c.lstrip().startswith("<"):
+        # the summary Claude Code opens a compacted conversation with is not theirs either
+        if isinstance(c, str) and c.strip() and not c.lstrip().startswith(("<", CONTINUED)):
             t = " ".join(c.split())
             return t[:limit].rstrip() + ("..." if len(t) > limit else "")
     return None
@@ -1082,6 +1088,12 @@ def export_cloud(cloud_id, cwd, out, cli, title=None, claude_home=None, app_stor
         export_src = os.path.join(work, sess_id + '.jsonl')
         with open(export_src, 'w', encoding='utf-8', newline='\n') as fh:
             fh.writelines(lines)
+        said_at = [s for s in ((_jline(ln) or {}).get('timestamp') for ln in lines) if isinstance(s, str)]
+        try:        # the date of the conversation, not of the download
+            at = calendar.timegm(time.strptime(max(said_at)[:19], '%Y-%m-%dT%H:%M:%S'))
+            os.utime(export_src, (at, at))
+        except ValueError:
+            pass
         sidecar = os.path.join(os.path.dirname(src), sess_id)
         if os.path.isdir(sidecar):
             shutil.copytree(sidecar, os.path.join(work, sess_id))
