@@ -11,6 +11,7 @@ import unittest
 import zipfile
 from unittest import mock
 
+import autobackup
 import backup
 import batch
 import claude_session_port as csp
@@ -224,6 +225,86 @@ class Info(Case):
         self.assertIsNone(csp.bundle_info(self.jsonl))
 
 
+class Look(Case):
+    def rows(self, **sessions):
+        return [{'id': i, 'jsonl': self.session(i, *said), 'zip': '', 'last': n, 'title': i}
+                for n, (i, said) in enumerate(sessions.items())]
+
+    def fork(self, jsonl, *more):
+        """A fork: other session id, same messages, then its own."""
+        with open(jsonl, encoding='utf-8') as fh:
+            text = fh.read().replace('"cwd"', '"forkedFrom": "x", "cwd"')
+        path = os.path.join(os.path.dirname(jsonl), 'fork.jsonl')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text + ''.join(line('user', m, 'f%d' % i) + '\n' for i, m in enumerate(more)))
+        return {'id': 'fork', 'jsonl': path, 'zip': '', 'last': 99, 'title': 'fork'}
+
+    def test_only_whole_copies_are_found(self):
+        a, b = self.rows(a=['one', 'two'], b=['one', 'two'])
+        self.assertEqual(backup.contained([a, b]), {}, 'the same words in two sessions are no copy')
+        self.assertEqual(backup.contained([a, b, self.fork(a['jsonl'], 'three')]), {'a': 'fork'})
+        fork = self.fork(a['jsonl'])
+        self.assertEqual(backup.contained([a, fork]), {'a': 'fork'}, 'of two equal ones, the older')
+        with open(a['jsonl'], 'a', encoding='utf-8') as fh:
+            fh.write(line('assistant', 'only here', 'own') + '\n')
+        self.assertEqual(backup.contained([a, self.fork(b['jsonl'], 'x')]), {})
+
+    def test_search_in_what_was_said(self):
+        rows = self.rows(a=['\u00c9t\u00e9 "chaud"  ici'], b=['other'])
+        with open(rows[1]['jsonl'], 'a', encoding='utf-8') as fh:
+            fh.write(line('user', [{'type': 'tool_result', 'content': 'chaud'}], 'r') + '\n')
+        z = os.path.join(self.tmp, 'only.zip')
+        self.say(csp.do_export, argparse.Namespace(src=rows[0]['jsonl'], out=z, app_store=None, dry_run=False))
+        rows.append({'id': 'only', 'jsonl': None, 'zip': z})
+        for text in ('\u00e9T\u00c9 "CHAUD" ici', 'chaud'):
+            self.assertEqual(backup.search(rows, text), {'a', 'only'}, text)
+        self.assertEqual(backup.search(rows, 'chaud ailleurs'), set())
+
+
+class Auto(Case):
+    def setUp(self):
+        super().setUp()
+        self.state = os.path.join(self.tmp, 'state.json')
+        for p in (mock.patch.object(autobackup, 'STATE', self.state),
+                  mock.patch.object(csp, 'default_claude_home', lambda explicit=None: self.home2)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_run_updates_the_folder(self):
+        self.assertEqual(autobackup.run(self.folder), 0)
+        self.assertEqual(autobackup.last_run()['status'], 'ok')
+        self.assertEqual(self.states(), {SID: 'saved'})
+
+    def test_an_absent_drive_creates_nothing(self):
+        away = os.path.join(self.tmp, 'unplugged')
+        self.assertEqual(autobackup.run(away), 0)
+        self.assertEqual(autobackup.last_run()['status'], 'away')
+        self.assertFalse(os.path.exists(away))
+        autobackup.run(None)
+        self.assertEqual(autobackup.last_run()['status'], 'away')
+
+    def test_a_protected_backup_is_never_rewritten_in_clear(self):
+        z = os.path.join(self.folder, 'x.zip')
+        with open(z, 'w') as fh:
+            fh.write('as it was')
+        with mock.patch.object(csp, 'zip_is_encrypted', return_value=True):
+            self.assertEqual(autobackup.run(self.folder), 1)
+        self.assertEqual(autobackup.last_run()['status'], 'protected')
+        self.assertEqual(os.listdir(self.folder), ['x.zip'])
+
+    def test_failures_are_told(self):
+        with mock.patch.object(batch, 'do_export_all', side_effect=SystemExit('[error] the disk is full')):
+            self.assertEqual(autobackup.run(self.folder), 1)
+        self.assertEqual((autobackup.last_run()['status'], autobackup.last_run()['detail']), ('failed', '[error] the disk is full'))
+
+    def test_task_is_valid_xml(self):
+        import xml.etree.ElementTree as ET
+        for every in autobackup.SCHEDULES:
+            text = autobackup.task_xml(every, 'C:\\A & B\\x.exe', '"<g>" --backup')
+            root = ET.fromstring(text.split('?>', 1)[1])
+            self.assertEqual([e.text for e in root.iter() if e.tag.endswith('Command')], ['C:\\A & B\\x.exe'])
+
+
 class Page(Case):
     def test_page_holds_the_conversation_and_runs_nothing(self):
         with open(self.jsonl, 'w', encoding='utf-8') as fh:
@@ -250,6 +331,40 @@ class Page(Case):
         for leaves in ('secret thought', 'raw output', 'hidden note'):
             self.assertNotIn(leaves, page)
 
+
+    def test_images_and_dates(self):
+        def image(kind, data):
+            return {'type': 'image', 'source': {'type': 'base64', 'media_type': kind, 'data': data}}
+        with open(self.jsonl, 'w', encoding='utf-8') as fh:
+            fh.write(line('user', [image('image/png', 'QUJD'), image('image/svg+xml', 'QUJD'),
+                                   image('image/png', '"><script>')], '1'))
+        out = os.path.join(self.tmp, 'p.html')
+        readable.write_page(self.jsonl, out, 'T')
+        with open(out, encoding='utf-8') as fh:
+            page = fh.read()
+        self.assertEqual(page.count('<img '), 1, 'only safe kinds, only base64')
+        self.assertIn('src="data:image/png;base64,QUJD"', page)
+        self.assertNotIn('<script', page)
+        self.assertRegex(page, r'<time>2026-03-0[345] \d\d:00</time>')
+
+    def test_index_lists_the_pages_made_here(self):
+        d = os.path.join(self.tmp, 'pages')
+        os.makedirs(d)
+        for i, (name, title, project) in enumerate((('a #1', 'A & <b>', 'P'), ('b', 'Later', 'P'), ('c', 'C', 'Q'))):
+            readable.write_page(self.jsonl, os.path.join(d, name + '.html'), title, last=1e12 + i * 1e8, sid=name, project=project)
+        with open(os.path.join(d, 'theirs.html'), 'w') as fh:
+            fh.write('<title>Not ours</title>')
+        for _ in range(2):
+            self.assertEqual(readable.write_index(d, 'All'), os.path.join(d, 'index.html'))
+        with open(os.path.join(d, 'index.html'), encoding='utf-8') as fh:
+            page = fh.read()
+        self.assertEqual(page.count('<li>'), 3)
+        self.assertNotIn('Not ours', page)
+        self.assertIn('<a href="a%20%231.html">A &amp; &lt;b&gt;</a>', page)
+        self.assertLess(page.index('Later'), page.index('A &amp;'))
+        with open(os.path.join(d, 'index.html'), 'w') as fh:
+            fh.write('their own index')
+        self.assertEqual(readable.write_index(d, 'All'), os.path.join(d, 'claude-sessions.html'))
 
     def test_what_the_person_said_is_all_there(self):
         wake = ('<wake reason="x"><message trigger="true" from="human">from a &lt;project&gt;</message>'
@@ -305,6 +420,59 @@ class Pages(Window):
         with mock.patch.object(a, '_save_pages') as save:
             a._do_backup_page()
         self.assertEqual([r[0] for r in save.call_args[0][0]], ['b', 'c.zip'], 'the .zip only when it is all there is')
+
+    def listed(self):
+        tv = self.app.backup_tv
+        return [i for g in tv.get_children() for i in (tv.get_children(g) or (g,))]
+
+    def test_backup_list_searches_and_sorts(self):
+        a, rows = self.app, self.rows()
+        rows[1]['size'] = 99
+        a._show_backup(rows)
+        a._sort_backup('size')
+        self.assertEqual(self.listed()[0], 'b')
+        a._sort_backup('#0')
+        self.assertEqual(self.listed(), ['a', 'b', 'c'])
+        a.find_var.set('B')
+        self.assertEqual(self.listed(), ['b'])
+        with mock.patch.object(a, '_busy_run') as run, mock.patch.object(backup, 'search', return_value={'a', 'c'}), \
+                mock.patch.object(a, '_unlock', return_value=(True, None)), mock.patch.object(a, '_to_read', return_value=1):
+            a._search_text()
+            run.call_args[0][0]()
+            self.assertEqual(run.call_args[0][2](), '')
+        self.assertEqual(self.listed(), ['a', 'c'])
+        a.find_var.set('')
+        self.assertEqual(self.listed(), ['a', 'b', 'c'])
+
+    def test_copies_are_selected_not_deleted(self):
+        a = self.app
+        a._show_backup(self.rows())
+        with mock.patch.object(a, '_busy_run') as run, mock.patch.object(backup, 'contained', return_value={'a': 'b'}), \
+                mock.patch.object(a, '_to_read', return_value=1), mock.patch.object(backup, 'remove') as remove, \
+                mock.patch.object(self.gui.i18n, 'lang', 'en'):
+            a._find_copies()
+            run.call_args[0][0]()
+            self.assertIn('Nothing was deleted', run.call_args[0][2]())
+        remove.assert_not_called()
+        self.assertEqual(a.backup_tv.selection(), ('a',))
+        self.assertIn('(copy)', a.backup_tv.item('a', 'text'))
+
+    @unittest.skipUnless(autobackup.available(), 'Windows only')
+    def test_automatic_backup_is_only_kept_when_windows_took_it(self):
+        a = self.app
+        a.backup_var.set(self.tmp)
+        with mock.patch.object(self.gui, 'messagebox') as box, mock.patch.object(autobackup, 'schedule') as schedule:
+            a.auto_var.set('weekly')
+            a._set_auto()
+            schedule.assert_called_once_with('weekly')
+            box.showinfo.assert_called_once()
+            schedule.side_effect = SystemExit('[error] refused')
+            a.auto_var.set('daily')
+            a._prefs = {'auto_backup': {'every': 'weekly'}}
+            with mock.patch.object(a, '_save_prefs'):
+                a._set_auto()
+            self.assertEqual(a.auto_var.get(), 'weekly')
+            box.showerror.assert_called_once()
 
     def test_cloud_sessions_have_their_own_group(self):
         a = self.app

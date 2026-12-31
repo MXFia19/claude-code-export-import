@@ -164,6 +164,32 @@ FR = {
     " (protected)": " (protégé)",
     "{n} session(s) were already on this computer, and skipped.":
         "{n} session(s) étaient déjà sur cet ordinateur et ont été ignorées.",
+    "Read": "Lire",
+    "↻": "↻",
+    "Automatic:": "Automatique :",
+    "Never": "Jamais",
+    "Every day": "Chaque jour",
+    "Every week": "Chaque semaine",
+    "In the conversations": "Dans les conversations",
+    "Find the copies…": "Trouver les copies…",
+    "Find the copies": "Trouver les copies",
+    "Search": "Recherche",
+    "Claude Code conversations": "Conversations Claude Code",
+    "Nobody said that in these sessions.": "Personne n'a dit ça dans ces sessions.",
+    "No session is entirely contained in another.":
+        "Aucune session n'est entièrement contenue dans une autre.",
+    "{n} session(s), {size}, are entirely contained in another one. They are now selected:\n\n{names}\n\nNothing was deleted. \"Free up space…\" removes them from this computer if you want; their backup stays.":
+        "{n} session(s), soit {size}, sont entièrement contenues dans une autre. Elles sont maintenant sélectionnées :\n\n{names}\n\nRien n'a été supprimé. « Libérer de la place… » les retire de cet ordinateur si tu veux ; leur sauvegarde reste.",
+    "This backup has a password, and nobody would be there to type it. Use another folder for the automatic backup.":
+        "Cette sauvegarde a un mot de passe, et personne ne serait là pour le taper. Utilise un autre dossier pour la sauvegarde automatique.",
+    "Automatic backup": "Sauvegarde automatique",
+    "Set. Every day at 19:00, or every Sunday, or as soon as the computer is on after that. If the drive is not connected, it waits for the next time.\n\nKeep this program where it is:\n{path}":
+        "C'est réglé : chaque jour ou chaque dimanche à 19 h, ou dès que l'ordinateur est allumé ensuite. Si le disque n'est pas branché, ce sera pour la fois suivante.\n\nLaisse ce programme à sa place :\n{path}",
+    "done": "faite",
+    "folder not found": "dossier introuvable",
+    "password needed": "mot de passe nécessaire",
+    "failed": "échec",
+    "  (copy)": "  (copie)",
     # cloud
     "  (Remote Control: not in the cloud)": "  (Remote Control : pas dans le cloud)",
     "Not in the cloud, because they ran on a computer (Remote Control):\n{names}\n\nExport them from that computer, on the \"Export sessions\" page.":

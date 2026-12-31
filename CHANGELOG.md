@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Automatic backup** on Windows, daily or weekly, through the Task Scheduler. It
+  never creates the folder, and leaves a password-protected backup alone.
+- The Backup page can be searched (names, or what was said) and sorted, opens a
+  conversation in the browser, and finds the sessions that another one, such as a
+  fork, holds entirely.
+- Web pages show images and times, and several saved together get a page that lists
+  them by project.
 - **Backup page**: keeps a folder up to date, says what it is missing, frees space on
   this computer once the copy is checked byte for byte, and brings sessions back
   unchanged.

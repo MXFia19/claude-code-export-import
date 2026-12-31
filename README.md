@@ -148,10 +148,19 @@ Claude to be closed, takes only sessions that are up to date in the backup, and
 compares each one with its copy byte for byte first. The backup is then the only
 copy; **Bring back** imports them again, unchanged and under the same id.
 
+**Find the copies** selects the sessions of which another one holds every message, such
+as the start of a fork; nothing is deleted. **In the conversations** searches what was
+said, and **Read** opens a conversation in the browser.
+
+**Automatic** (Windows) updates the backup every day or every Sunday at 19:00, or as soon
+as the computer is on after that. It needs the program to stay where it is, skips a
+drive that is not connected, and does not touch a backup with a password.
+
 #### Web pages
 
 **Save as a web page** (Export and Backup pages) writes the conversation as one `.html` file, to
-read without Claude. Tools show as one line each; their results are left out. Read
+read without Claude. Images and times are in it; tools show as one
+line each, without their results. Several at once also get an `index.html`. Read
 it before sharing it: it holds whatever was said.
 
 #### Importing twice

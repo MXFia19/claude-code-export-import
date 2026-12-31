@@ -22,7 +22,9 @@ import os
 import queue
 import ntpath
 import re
+import shutil
 import sys
+import tempfile
 import contextlib
 import threading
 import time
@@ -31,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
+import autobackup
 import backup
 import batch
 import claude_session_port as core
@@ -195,6 +198,9 @@ class App(ttk.Frame):
         self.bundles = {}        # {path: bundle_info()} of the .zip files to import
         self.backup_rows = []    # backup.sessions() result
         self._backup_look = 0    # tells the latest look at the backup folder from older ones
+        self._found = None       # (what was searched, ids) of the last search in the conversations
+        self._copies = {}        # backup.contained() result
+        self._reading = None     # temporary folder of the pages opened to read
         self._more_lists = []    # [(Treeview, {column: heading})] made by _list
         self.dirs = dict((prefs or {}).get("dirs") or {})    # last folder used, by kind of dialog
         self.map_entries = []    # [(source_path, Entry)] of the path map editor
@@ -548,7 +554,9 @@ class App(ttk.Frame):
             self.cloud_tv.heading(col, text=tr(text))
         for tv, columns in self._more_lists:
             for col, text in columns.items():
-                tv.heading(col, text=tr(text))
+                arrow = "" if tv is not self.backup_tv or col != self.backup_sort[0] else \
+                    " ↓" if self.backup_sort[1] else " ↑"
+                tv.heading(col, text=tr(text) + arrow)
         for col, text in self.columns.items():
             arrow = (" ↓" if self.sort_desc else " ↑") if col == self.sort_by else ""
             self.tv.heading(col, text=tr(text) + arrow)
@@ -626,16 +634,34 @@ class App(ttk.Frame):
                 size=sum(r["size"] for r in rows), protect=True)
 
     def _do_page(self):
-        self._save_pages([(r["jsonl"], r["title"], r["cli_id"], r["last"])
+        self._save_pages([(r["jsonl"], r["title"], r["cli_id"], r["last"], ntpath.basename(_project_folder(r["cwd"])))
                           for r in (self.rows[int(i)] for i in _picked(self.tv))])
 
     def _do_backup_page(self):
         """From this computer when the session is there: it is the latest version."""
-        self._save_pages([(r["jsonl"] or r["zip"], r["title"], r["id"], r["last"]) for r in self._picked_backup()])
+        self._save_pages([self._page_row(r) for r in self._picked_backup()])
+
+    @staticmethod
+    def _page_row(r):
+        return (r["jsonl"] or r["zip"], r["title"], r["id"], r["last"],
+                tr("Cloud sessions") if r.get("cloud") else ntpath.basename(_project_folder(r["cwd"])))
+
+    def _read(self):
+        """Open one conversation in the browser, from a temporary page."""
+        rows = [self._page_row(r) for r in self._picked_backup()]
+        if self._busy:
+            return
+        if len(rows) != 1:
+            messagebox.showinfo(tr("Pick a session"), tr("Select a session in the list first."))
+            return
+        if not self._reading:
+            self._reading = tempfile.mkdtemp(prefix="cse-read-")
+        path = os.path.join(self._reading, rows[0][2] + ".html")
+        self._write_pages([(rows[0], path)], lambda: webbrowser.open("file:///" + path.replace(os.sep, "/")) and "")
 
     def _save_pages(self, rows):
-        """Conversations [(transcript or .zip, title, id, last used)] as web pages, to read
-        without Claude."""
+        """Conversations [(transcript or .zip, title, id, last used, project)] as web pages,
+        to read without Claude. Several go to a folder, with a page that lists them."""
         if self._busy:
             return
         if not rows:
@@ -651,24 +677,32 @@ class App(ttk.Frame):
             for r in rows if folder else ():
                 base = _safe_name(r[1], r[2][:8])
                 name, n = base, 2
-                while name.lower() in used or os.path.exists(os.path.join(folder, name + ".html")):
+                while name.lower() in used or os.path.exists(os.path.join(folder, name + ".html")) and \
+                        (readable.about(os.path.join(folder, name + ".html")) or {}).get("session") != r[2]:
                     name, n = f"{base}-{n}", n + 1
                 used.add(name.lower())
                 todo.append((r, os.path.join(folder, name + ".html")))
         if not folder or not self._destination_ok(folder, []):
             return
+        index = []
+        self._write_pages(todo, lambda: tr("The conversation can now be read in any browser:\n{path}").format(
+            path=index[0] if index else todo[0][1]), index if len(todo) > 1 else None)
+
+    def _write_pages(self, todo, told, index=None):
+        """todo: [(row of _save_pages, path)]. index: gets the path of the list of pages."""
+        rows = [r for r, _ in todo]
         go, password = self._unlock([r[0] for r in rows if r[0].lower().endswith(".zip")])
         if not go:
             return
 
         def write(_args):
-            for (src, title, sid, last), path in todo:
+            for (src, title, sid, last, project), path in todo:
                 print(f"{title or sid}  ->  {path}")
                 readable.write_page(src, path, title, tr("You"), i18n.lang, last,
-                                    tr("Summary of the earlier conversation"))
-        self._busy_run(lambda: _run(write, {}), "Saved",
-                       tr("The conversation can now be read in any browser:\n{path}").format(
-                           path=todo[0][1] if len(todo) == 1 else folder),
+                                    tr("Summary of the earlier conversation"), sid, project)
+            if index is not None:
+                index.append(readable.write_index(os.path.dirname(path), tr("Claude Code conversations"), i18n.lang))
+        self._busy_run(lambda: _run(write, {}), "Saved", told,
                        size=sum(core.bundle_size(r[0]) if r[0].lower().endswith(".zip") else os.path.getsize(r[0])
                                 for r in rows), password=password)
 
@@ -1070,18 +1104,145 @@ class App(ttk.Frame):
         self.btn_backup_page.pack(side="left")
         self.backup_var = tk.StringVar(value=(self._prefs or {}).get("backup_dir", ""))
         self._field(t, "Backup folder:", self.backup_var, self._pick_backup)
+        if autobackup.available():
+            row = ttk.Frame(t)
+            row.pack(fill="x", pady=(0, self._p(10)))
+            ttk.Label(row, text="Automatic:").pack(side="left", padx=self._p(0, 10))
+            self.auto_var = tk.StringVar(value=((self._prefs or {}).get("auto_backup") or {}).get("every", "never"))
+            for text, value in (("Never", "never"), ("Every day", "daily"), ("Every week", "weekly")):
+                ttk.Radiobutton(row, text=text, value=value, variable=self.auto_var, command=self._set_auto).pack(
+                    side="left", padx=self._p(0, 12))
+            self.auto_said = tk.StringVar()
+            ttk.Label(row, textvariable=self.auto_said, style="Muted.TLabel").pack(side="right")
+
+        find = ttk.Frame(t)
+        find.pack(fill="x", pady=(0, self._p(10)))
+        ttk.Label(find, text="Search:").pack(side="left")
+        self.find_var = tk.StringVar()
+        self.find_var.trace_add("write", lambda *_: self._show_backup(self.backup_rows))
+        entry = ttk.Entry(find, textvariable=self.find_var)
+        entry.pack(side="left", fill="x", expand=True, padx=self._p(8, 8))
+        entry.bind("<Return>", lambda e: self._search_text())
+        self.btn_find = ttk.Button(find, text="In the conversations", command=self._search_text)
+        self.btn_find.pack(side="left", padx=self._p(0, 8))
+        self.btn_read = ttk.Button(find, text="Read", command=self._read, width=-6)
+        self.btn_read.pack(side="left", padx=self._p(0, 8))
+        ttk.Button(find, text="↻", command=self._load_backup, width=3).pack(side="left")
 
         bar = ttk.Frame(t)
         bar.pack(side="bottom", fill="x", pady=(self._p(10), 0))
-        ttk.Button(bar, text="Refresh", command=self._load_backup).pack(side="left")
         self.btn_free = ttk.Button(bar, text="Free up space…", command=self._do_free)
-        self.btn_free.pack(side="left", padx=self._p(8))
+        self.btn_free.pack(side="left")
+        self.btn_copies = ttk.Button(bar, text="Find the copies…", command=self._find_copies)
+        self.btn_copies.pack(side="left", padx=self._p(8))
         ttk.Button(bar, text="Bring back…", command=self._bring_back).pack(side="left")
         self.backup_count_var = tk.StringVar()
         ttk.Label(bar, textvariable=self.backup_count_var, style="Muted.TLabel").pack(side="right")
         self.backup_tv = self._list(t, {"#0": ("Session", 330), "state": ("Backup", 190),
-                                        "last": ("Last used", 130), "size": ("Size", 80)}, 6, "No session found.")
+                                        "last": ("Last used", 130), "size": ("Size", 80)}, 4, "No session found.")
+        self.backup_sort = ("last", True)
+        for col in ("#0", "state", "last", "size"):
+            self.backup_tv.heading(col, command=lambda c=col: self._sort_backup(c))
+        self.backup_tv.bind("<Double-1>", lambda e: self.backup_tv.identify_region(e.x, e.y) != "heading"
+                            and len(self.backup_tv.selection()) == 1
+                            and not self.backup_tv.get_children(self.backup_tv.selection()[0]) and self._read())
         self.backup_tv.bind("<<TreeviewSelect>>", lambda e: self._count_backup())
+
+    def _sort_backup(self, col):
+        by, down = self.backup_sort
+        self.backup_sort = (col, not down if col == by else col in ("last", "size"))
+        self._show_headings()
+        self._show_backup(self.backup_rows)
+
+    def _search_text(self):
+        """Look for the words of the search box in what was said."""
+        text = self.find_var.get().strip()
+        if self._busy or not text:
+            return
+        rows = list(self.backup_rows)
+        go, password = self._unlock([r["zip"] for r in rows if not r["jsonl"]])
+        if not go:
+            return
+        ids = set()
+
+        def told():
+            if self.find_var.get().strip() == text:
+                self._found = (text, ids)
+                self._show_backup(self.backup_rows)
+            return "" if ids else tr("Nobody said that in these sessions.")
+        self._busy_run(lambda: _run(lambda _args: ids.update(backup.search(rows, text)), {}), "Search", told,
+                       size=self._to_read(rows), password=password)
+
+    @staticmethod
+    def _to_read(rows):
+        return sum(os.path.getsize(r["jsonl"]) if r["jsonl"] else r["size"] for r in rows)
+
+    def _find_copies(self):
+        """Sessions that another one holds entirely, such as the start of a fork. Only
+        selects them: whether to free their space is up to the person."""
+        if self._busy:
+            return
+        rows = [r for r in self.backup_rows if r["jsonl"]]
+        found = {}
+
+        def told():
+            self._copies = found
+            self.find_var.set("")
+            self._show_backup(self.backup_rows)
+            if not found:
+                return tr("No session is entirely contained in another.")
+            _pick_again(self.backup_tv, found)
+            by_id = {r["id"]: r for r in rows}
+            copies = sorted((by_id[i] for i in found), key=lambda r: r["size"], reverse=True)
+            return tr("{n} session(s), {size}, are entirely contained in another one. They are now selected:\n\n{names}"
+                      "\n\nNothing was deleted. \"Free up space…\" removes them from this computer if you want; "
+                      "their backup stays.").format(
+                n=len(found), size=_size(sum(r["size"] for r in copies)), names="\n".join(
+                    f"• {(r['title'] or r['id'])[:40]} ({_size(r['size'])})  →  "
+                    f"{(by_id[found[r['id']]]['title'] or found[r['id']])[:40]}" for r in copies[:12])
+                + ("\n…" if len(copies) > 12 else ""))
+        self._busy_run(lambda: _run(lambda _args: found.update(backup.contained(rows)), {}), "Find the copies", told,
+                       size=self._to_read(rows))
+
+    def _set_auto(self):
+        every, before = self.auto_var.get(), ((self._prefs or {}).get("auto_backup") or {}).get("every", "never")
+        folder = every == "never" or self._backup_folder()
+        try:
+            if folder and every != "never" and os.path.isdir(folder) and autobackup.is_protected(folder):
+                raise SystemExit("[error] " + tr("This backup has a password, and nobody would be there to type it. "
+                                                 "Use another folder for the automatic backup."))
+            if folder:
+                autobackup.schedule(every)
+                self._save_prefs(auto_backup={"every": every, "program": autobackup.program()})
+                self._show_auto()
+                if every != "never":
+                    messagebox.showinfo(tr("Automatic backup"), tr(
+                        "Set. Every day at 19:00, or every Sunday, or as soon as the computer is on after that. "
+                        "If the drive is not connected, it waits for the next time.\n\n"
+                        "Keep this program where it is:\n{path}").format(path=(
+                            sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))))
+                return
+        except SystemExit as e:
+            messagebox.showerror(tr("Automatic backup"), str(e).replace("[error] ", ""))
+        self.auto_var.set(before)
+
+    def _show_auto(self):
+        last = autobackup.last_run()
+        if autobackup.available():
+            self.auto_said.set("" if self.auto_var.get() == "never" or not last else _when(last.get("at")) + " : " + {
+                "ok": tr("done"), "away": tr("folder not found"), "protected": tr("password needed")}.get(
+                    last.get("status"), tr("failed")))
+
+    def _check_auto(self):
+        """(aside) The schedule as Windows has it; a program that has moved is found again."""
+        auto = (self._prefs or {}).get("auto_backup") or {}
+        if autobackup.available() and auto.get("every", "never") != "never":
+            if not autobackup.scheduled():
+                return "never"
+            if not os.path.isfile((auto.get("program") or [""])[0]):
+                autobackup.schedule(auto["every"])
+                return auto["every"]
+        return None
 
     def _pick_backup(self):
         d = self._ask("askdirectory", "backup", title=tr("Backup folder"))
@@ -1102,11 +1263,19 @@ class App(ttk.Frame):
             except (Exception, SystemExit) as e:
                 rows, error = [], str(e)
             try:
-                self.after(0, done, rows, error)
+                auto = self._check_auto()
+            except (Exception, SystemExit) as e:
+                auto, error = None, error or str(e)
+            try:
+                self.after(0, done, rows, error, auto)
             except (RuntimeError, tk.TclError):
                 pass                     # the window closed meanwhile
 
-        def done(rows, error):
+        def done(rows, error, auto=None):
+            if auto:
+                self.auto_var.set(auto)
+                self._save_prefs(auto_backup={"every": auto, "program": autobackup.program()})
+            self._show_auto()
             if look == self._backup_look:
                 if error:
                     self._append_log(f"[error] {error}\n")
@@ -1114,7 +1283,16 @@ class App(ttk.Frame):
         threading.Thread(target=work, daemon=True).start()
 
     def _show_backup(self, rows):
+        """The list, searched and sorted. Hidden rows are not selected."""
         self.backup_rows = rows
+        text = self.find_var.get().strip()
+        if self._found and self._found[0] == text:
+            shown = [r for r in rows if r["id"] in self._found[1]]
+        else:
+            shown = [r for r in rows if all(w in f"{r['title']} {r['cwd'] or ''}".lower() for w in text.lower().split())]
+        col, down = self.backup_sort
+        shown.sort(key={"#0": lambda r: (r["title"] or "").lower(), "state": lambda r: r["state"],
+                        "last": lambda r: r["last"] or 0, "size": lambda r: r["size"]}[col], reverse=down)
         names = {"new": tr("Not saved yet"), "changed": tr("Changed since"), "saved": tr("Up to date"),
                  "only": tr("Only in the backup")}
 
@@ -1123,7 +1301,8 @@ class App(ttk.Frame):
             text = names[states[0]] if len(set(states)) == 1 else \
                 tr("{n} of {total} up to date").format(n=states.count("saved"), total=len(states))
             return text, _when(max(r["last"] or 0 for r in group)), _size(sum(r["size"] for r in group))
-        _fill(self.backup_tv, [(r["id"], r["title"] or tr("(untitled)") + "  …" + r["id"][-5:], r) for r in rows], values,
+        _fill(self.backup_tv, [(r["id"], (r["title"] or tr("(untitled)") + "  …" + r["id"][-5:])
+                                + (tr("  (copy)") if r["id"] in self._copies else ""), r) for r in shown], values,
               # the folder of a cloud session is the one picked when it was downloaded
               lambda r: tr("Cloud sessions") if r.get("cloud") else _project_folder(r["cwd"]))
         self._show_empty(self.backup_tv)
@@ -1702,7 +1881,9 @@ class App(ttk.Frame):
         self.progress.configure(mode="determinate", value=0)
         self.progress_var.set("")
         if ok:
-            messagebox.showinfo(tr(ok_title), ok_msg() if callable(ok_msg) else ok_msg)
+            said = ok_msg() if callable(ok_msg) else ok_msg
+            if said:
+                messagebox.showinfo(tr(ok_title), said)
         elif core.job.cancel.is_set():
             messagebox.showinfo(tr("Cancelled"), tr("Stopped. What was already finished is kept."))
         else:
@@ -1724,13 +1905,15 @@ class App(ttk.Frame):
         if not self._busy or messagebox.askyesno(
                 tr("A job is still running"),
                 tr("Quit anyway? The file being written is lost; the finished ones are kept.")):
+            if self._reading:
+                shutil.rmtree(self._reading, ignore_errors=True)
             self.winfo_toplevel().destroy()
 
     def _set_busy(self, busy):
         self._busy = busy
         state = "disabled" if busy else "normal"
         for b in (self.btn_export, self.btn_page, self.btn_cloud, self.btn_import, self.btn_backup, self.btn_backup_page,
-                  self.btn_free, self.btn_export_all, self.btn_preview, self.btn_import_all):
+                  self.btn_read, self.btn_find, self.btn_copies, self.btn_free, self.btn_export_all, self.btn_preview, self.btn_import_all):
             b.configure(state=state)
         self.btn_cancel.configure(state="normal" if busy else "disabled")
 
@@ -1742,6 +1925,9 @@ class App(ttk.Frame):
 
 
 def main():
+    if "--backup" in sys.argv[1:]:       # started by the Task Scheduler (see autobackup.py)
+        after = sys.argv[sys.argv.index("--backup") + 1:]
+        sys.exit(autobackup.run(after[0] if after else _load_prefs().get("backup_dir")))
     theme.sharp_text()
     prefs = _load_prefs()
     if prefs.get("lang") in ("fr", "en") and not os.environ.get("CCEI_LANG"):
