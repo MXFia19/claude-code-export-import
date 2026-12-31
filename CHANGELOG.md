@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Remote Control sessions, which have nothing in the cloud, are named as such
+  instead of counting as failures, and are not tried again.
+- "Choose in Claude Code…" checks that the folder is a clean git checkout first.
 - **Restoring everything in faithful mode wrote over sessions that already existed**,
   with an older version if they had gone on since. They are skipped now.
 - **Exporting everything to the same folder again dropped the sessions no longer on

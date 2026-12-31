@@ -845,12 +845,21 @@ def _swap_path(line, old_paths, new):
     return line
 
 
+def checkout_problem(repo):
+    """Why --interactive cannot run in this folder: 'none' (not a git checkout),
+    'dirty' (uncommitted changes), or None when it can."""
+    if _run(['git', 'rev-parse', '--show-toplevel'], cwd=repo)[0] != 0:
+        return 'none'
+    return 'dirty' if _run(['git', 'status', '--porcelain'], cwd=repo)[1] else None
+
+
 def _teleport_in_checkout(cloud_id, repo, claude, env, new_console=False):
     """--interactive: the teleport in the user's terminal, inside a clean checkout
     of the session's repository, which is put back on its branch afterwards."""
-    if _run(['git', 'rev-parse', '--show-toplevel'], cwd=repo)[0] != 0:
+    problem = checkout_problem(repo)
+    if problem == 'none':
         sys.exit(f"[error] {repo} is not a git checkout; --interactive needs a checkout of the session's repository")
-    if _run(['git', 'status', '--porcelain'], cwd=repo)[1]:
+    if problem == 'dirty':
         sys.exit(f"[error] {repo} has uncommitted changes; commit or stash them first (the teleport switches branches)")
     _, branch = _run(['git', 'branch', '--show-current'], cwd=repo)
     _, head = _run(['git', 'rev-parse', 'HEAD'], cwd=repo)

@@ -783,7 +783,10 @@ class App(ttk.Frame):
     def _cloud_title(self, r):
         # the last characters of the id tell the untitled ones apart
         untitled = tr("(Remote Control: not in the cloud)") if self.cloud_names.get(r["id"]) == "" else tr("(untitled)")
-        return self._cloud_name(r) or untitled + "  …" + r["id"][-5:]
+        name = self._cloud_name(r)
+        if name and self.cloud_names.get(r["id"]) == "":
+            name += tr("  (Remote Control: not in the cloud)")
+        return name or untitled + "  …" + r["id"][-5:]
 
     def _find_names(self):
         """The app does not keep every title. Download the untitled sessions, name them
@@ -923,8 +926,19 @@ class App(ttk.Frame):
         d = self._ask("askdirectory", "save", title=tr("Folder to save the .zip files"))
         if not d or not self._destination_ok(d, []):
             return
-        self._busy_run(lambda: self._export_cloud_many([(i, titles.get(i)) for i in ids], folder, d), "Exported",
-                       tr("{n} session(s) are now in:\n{path}").format(n=len(ids), path=d), protect=True)
+        elsewhere = []
+
+        def told():
+            """Sessions that were never in the cloud are no failure, but have to be named."""
+            n = len(ids) - len(elsewhere)
+            parts = [tr("{n} session(s) are now in:\n{path}").format(n=n, path=d)] if n else []
+            if elsewhere:
+                parts.append(tr("Not in the cloud, because they ran on a computer (Remote Control):\n{names}\n\n"
+                                "Export them from that computer, on the \"Export sessions\" page.").format(
+                                    names="\n".join("• " + e for e in elsewhere)))
+            return "\n\n".join(parts)
+        self._busy_run(lambda: self._export_cloud_many([(i, titles.get(i)) for i in ids], folder, d, elsewhere),
+                       "Exported", told, protect=True)
 
     def _save_cloud(self, folder, title, **kw):
         """Ask where to save one cloud session, then export it."""
@@ -947,7 +961,18 @@ class App(ttk.Frame):
         if self._busy:
             return
         folder = self._cloud_folder()
-        if folder and messagebox.askokcancel(
+        if not folder:
+            return
+        problem = core.checkout_problem(folder) if os.path.isdir(folder) else "none"
+        if problem:
+            messagebox.showwarning(tr("Choose in Claude Code"), (
+                tr("This folder is not a git repository:\n{path}\n\nChoose the folder that holds the code of the "
+                   "session you want. The sessions already in the list do not need this: select them and use "
+                   "\"Export cloud session…\".") if problem == "none" else
+                tr("This folder has changes that are not committed:\n{path}\n\nCommit or stash them first: Claude "
+                   "Code may switch branch.")).format(path=folder))
+            return
+        if messagebox.askokcancel(
                 tr("Choose in Claude Code"),
                 tr("A terminal opens with Claude Code's own list.\n\n"
                    "1. Choose the session there.\n"
@@ -956,17 +981,23 @@ class App(ttk.Frame):
                    "change. It may switch branch meanwhile, and is switched back afterwards.")):
             self._save_cloud(folder, None, interactive=True, new_console=True)
 
-    def _export_cloud_many(self, sessions, folder, dest):
+    def _export_cloud_many(self, sessions, folder, dest, elsewhere=None):
+        """elsewhere: gets the names of the Remote Control sessions, which ran on a computer
+        and have nothing in the cloud. They are remembered, and not tried again."""
         home, store = self._home_or_none(), self._store_or_none()
 
         def export_each(_args):
             cli, saved = core.cloud_cli(None, store), core.cloud_bundles(dest)
             core.job.start(len(sessions), items=True)
-            done, failed = 0, []
+            done, failed, on_pc = 0, [], [] if elsewhere is None else elsewhere
             for i, (sid, title) in enumerate(sessions, 1):
                 core.job.done = i - 1
                 core.job.check()
                 print(f"[{i}/{len(sessions)}] {title or sid}")
+                if self.cloud_names.get(sid) == "":
+                    print("[skip] Remote Control session: nothing in the cloud")
+                    on_pc.append(title or sid)
+                    continue
                 base = f"claude-session-{_safe_name(title, sid)}"
                 out, n = saved.get(sid) or os.path.join(dest, base + ".zip"), 2
                 while sid not in saved and os.path.exists(out):
@@ -977,8 +1008,15 @@ class App(ttk.Frame):
                 except core.Abort as e:
                     sys.exit(f"{e}\n        {done} of {len(sessions)} sessions were saved.")
                 except (Exception, SystemExit) as e:   # one that cannot come down must not stop the rest
+                    if "Remote Control session" in str(e):
+                        print("[skip] Remote Control session: nothing in the cloud")
+                        on_pc.append(title or sid)
+                        self.after(0, self._named, sid, "")
+                        continue
                     print(e)
                     failed.append(title or sid)
+            if on_pc:
+                print("Not in the cloud, they ran on a computer (Remote Control): " + ", ".join(on_pc))
             if failed:
                 sys.exit(f"[error] {done} of {len(sessions)} sessions were saved. Not these: " + ", ".join(failed))
         return _run(export_each, {})

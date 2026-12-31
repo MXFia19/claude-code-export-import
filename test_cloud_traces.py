@@ -228,6 +228,36 @@ class Window(Base):
         self.assertIn('1 of 2 sessions were saved. Not these: One', text)
         self.assertEqual(os.listdir(self.out), ['claude-session-%s.zip' % B])
 
+    def test_a_remote_control_session_is_no_failure_and_is_remembered(self):
+        tried, elsewhere = [], []
+
+        def export(sid, folder, out, cli, **kw):
+            tried.append(sid)
+            if sid == A:
+                raise SystemExit("Can't teleport this Remote Control session because ...")
+            open(out, 'w').close()
+        with mock.patch.object(csp, 'cloud_cli', return_value=()), mock.patch.object(csp, 'export_cloud', export), \
+                mock.patch.object(self.app, 'after', lambda ms, fn, *a: fn(*a)):
+            for _ in range(2):
+                ok, text = self.app._export_cloud_many([(A, 'One'), (B, None)], '/p', self.out, elsewhere)
+                self.assertTrue(ok, text)
+        self.assertEqual(tried, [A, B, B], 'known by now, so not tried again')
+        self.assertEqual(elsewhere, ['One', 'One'])
+        self.assertIn('Remote Control', self.app.cloud_tv.item(A, 'text'))
+
+    def test_the_picker_checks_the_folder_first(self):
+        self.app.cloud_dir_var.set(self.tmp)
+        with mock.patch.object(self.gui, 'messagebox') as box, mock.patch.object(self.app, '_save_cloud') as save:
+            for problem in ('none', 'dirty'):
+                with mock.patch.object(csp, 'checkout_problem', return_value=problem):
+                    self.app._do_pick_cloud()
+            self.assertEqual(box.showwarning.call_count, 2)
+            box.askokcancel.assert_not_called()
+            save.assert_not_called()
+            with mock.patch.object(csp, 'checkout_problem', return_value=None):
+                self.app._do_pick_cloud()
+            save.assert_called_once()
+
     def test_names_are_found_shown_and_used(self):
         def export(sid, *a, **kw):
             if sid == A:

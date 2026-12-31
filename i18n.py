@@ -164,6 +164,13 @@ FR = {
     "{n} session(s) were already on this computer, and skipped.":
         "{n} session(s) étaient déjà sur cet ordinateur et ont été ignorées.",
     # cloud
+    "  (Remote Control: not in the cloud)": "  (Remote Control : pas dans le cloud)",
+    "Not in the cloud, because they ran on a computer (Remote Control):\n{names}\n\nExport them from that computer, on the \"Export sessions\" page.":
+        "Pas dans le cloud, car elles ont tourné sur un ordinateur (Remote Control) :\n{names}\n\nExporte-les depuis cet ordinateur, page « Exporter des sessions ».",
+    "This folder is not a git repository:\n{path}\n\nChoose the folder that holds the code of the session you want. The sessions already in the list do not need this: select them and use \"Export cloud session…\".":
+        "Ce dossier n'est pas un dépôt Git :\n{path}\n\nChoisis le dossier qui contient le code de la session voulue. Les sessions déjà dans la liste n'en ont pas besoin : sélectionne-les et utilise le bouton d'export.",
+    "This folder has changes that are not committed:\n{path}\n\nCommit or stash them first: Claude Code may switch branch.":
+        "Ce dossier contient des modifications non committées :\n{path}\n\nCommitte-les ou mets-les de côté d'abord : Claude Code peut changer de branche.",
     "Or paste a link, or open a saved claude.ai/code page:":
         "Ou colle un lien, ou ouvre une page claude.ai/code enregistrée :",
     "Seen in the Claude app on this computer. For the others: open claude.ai/code in your browser, scroll the list to its end, save the page (Ctrl+S) and open that file below.":
