@@ -1,0 +1,56 @@
+name: Windows exe
+
+# Builds the windowed program at each change, as a folder: it opens faster than
+# the single file of a release, which unpacks itself at each start (release.yml).
+# To get it: Actions tab -> a run -> Artifacts.
+on:
+  push:
+    branches: [main]
+    paths: ['**.py', '.github/workflows/windows-exe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyinstaller pyzipper
+
+      - name: Tests
+        run: python -m unittest discover -p "test_*.py"
+
+      - name: Build
+        run: pyinstaller --onedir --windowed --noconfirm --name "Claude Sessions" gui.py
+
+      # without its window, on a made-up session: proves that the packaged program
+      # starts, finds a session and writes a backup
+      - name: Try the exe
+        shell: pwsh
+        run: |
+          $id = '11111111-2222-3333-4444-555555555555'
+          $project = New-Item -ItemType Directory -Force "$HOME/.claude/projects/-w-p"
+          '{"type":"user","uuid":"u1","cwd":"/w/p","message":{"role":"user","content":"hello"}}' |
+            Set-Content "$project/$id.jsonl"
+          $backup = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/backup"
+          $p = Start-Process "dist/Claude Sessions/Claude Sessions.exe" "--backup `"$backup`"" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the exe did not finish' }
+          Get-Content "$HOME/.claude-code-export-import-backup.json"
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+          if (-not (Test-Path "$backup/$id.zip")) { throw 'no backup was written' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Claude-Sessions-windows
+          path: dist
+          if-no-files-found: error
