@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The window opened late when sessions had thousands of side files.
 - Sessions are no longer named after the summary of a compacted conversation.
 - A cloud session keeps the date of its last message instead of the download's, and
   has a group of its own on the Backup page.

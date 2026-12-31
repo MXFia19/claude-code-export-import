@@ -563,11 +563,17 @@ def disk_full_guard(dest):
 
 
 def session_size(jsonl):
-    """Bytes of a session on disk: the transcript plus its sidecar folder."""
-    total = 0
-    for full, _ in session_files(jsonl):
+    """Bytes of the transcript and its sidecar. A listing already gives the sizes on
+    Windows; asking file by file took seconds for a few thousand of them."""
+    total, folders = os.path.getsize(jsonl), [os.path.splitext(jsonl)[0]]
+    while folders:
         try:
-            total += os.path.getsize(full)
+            with os.scandir(folders.pop()) as entries:
+                for e in entries:
+                    if e.is_dir(follow_symlinks=False):
+                        folders.append(e.path)
+                    else:
+                        total += e.stat().st_size
         except OSError:
             pass
     return total
