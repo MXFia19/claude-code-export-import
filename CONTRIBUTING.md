@@ -2,7 +2,8 @@
 
 ## Running the tests
 
-No install step — the project is standard library only.
+No install step — the project is standard library only (`test_password.py` skips
+itself without the optional `pyzipper`).
 
 ```bash
 python test_batch.py         # path rewriters, both grammars

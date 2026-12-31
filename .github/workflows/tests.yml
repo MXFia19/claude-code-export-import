@@ -51,7 +51,13 @@ jobs:
         run: python -m unittest discover -p 'test_*.py' -v
 
       - name: Byte-compile every module
-        run: python -m compileall -q claude_session_port.py batch.py gui.py
+        run: python -m compileall -q claude_session_port.py batch.py gui.py i18n.py theme.py cloud_traces.py backup.py readable.py
+
+      # last on purpose: everything above has to pass without it
+      - name: Password-protected zips (the one optional module)
+        run: |
+          pip install pyzipper
+          python test_password.py
 
   lint:
     runs-on: ubuntu-latest

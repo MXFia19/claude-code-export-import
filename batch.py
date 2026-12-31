@@ -15,10 +15,14 @@ paths -- without touching backslashes that belong to code, regexes or escapes.
 Standard library only, same as the main script.
 """
 import argparse
+import glob
 import json
 import os
 import re
 import sys
+import uuid
+import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -148,9 +152,22 @@ def parse_cloud_specs(items, default_folder=None):
 
 
 # ---------------------------------------------------------------- export-all
+def _old_manifest(out_dir):
+    try:
+        with open(os.path.join(out_dir, 'manifest.json'), encoding='utf-8') as fh:
+            old = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    return [e for e in old if isinstance(e, dict) and e.get('sessionId') and e.get('bundle') and e.get('cwd')]
+
+
 def do_export_all(args):
     home = csp.default_claude_home(args.claude_home)
     out_dir = os.path.abspath(args.out)
+    inside = csp.claude_folder_holding(out_dir, home, args.app_store)
+    if inside:
+        sys.exit("[error] %s belongs to Claude's own data (%s)\n"
+                 "        Choose a folder outside it." % (out_dir, inside))
 
     # cloud sessions to bring along: they live in the account, not on this disk,
     # so they only travel when listed -- check the CLI first, not after the rest
@@ -172,6 +189,13 @@ def do_export_all(args):
 
     print("[scan] %d sessions, %d distinct cwd, %d without cwd"
           % (len(found), len(cwds), skipped))
+    sizes = {p: csp.session_size(p) for _, p, _ in found}
+    need, free = sum(sizes.values()), csp.free_space(out_dir)
+    csp.job.start(need)
+    print("[scan] %.1f GB before compression, %s free at the destination"
+          % (need / 1e9, "unknown" if free is None else "%.1f GB" % (free / 1e9)))
+    if free is not None and need > free:
+        print("[warn] this may not fit; a folder on another drive is safer")
 
     if args.dry_run:
         for c, n in sorted(cwds.items(), key=lambda kv: -kv[1]):
@@ -180,20 +204,40 @@ def do_export_all(args):
             print("   cloud %s  ->  %s" % (cid, folder))
         return
 
-    manifest = []
+    manifest, kept = [], 0
     for i, (proj, path, cwd) in enumerate(found, 1):
         sid = os.path.splitext(os.path.basename(path))[0]
         zpath = os.path.join(out_dir, sid + '.zip')
         ns = argparse.Namespace(src=path, out=zpath,
                                 app_store=args.app_store, dry_run=False)
+        print("[%d/%d] %s" % (i, len(found), sid))
         try:
-            csp.do_export(ns)
+            if csp.bundle_is_current(zpath, path, args.app_store):
+                print("[skip] already exported and unchanged")
+                csp.job.advance(sizes[path])
+            else:
+                csp.do_export(ns)
             manifest.append({"sessionId": sid, "project": proj, "cwd": cwd,
                              "bundle": os.path.basename(zpath)})
+        except csp.Abort as e:
+            sys.exit("%s\n        %d of %d sessions were bundled; run the export again to the same "
+                     "folder to continue." % (e, len(manifest), len(found)))
         except SystemExit as e:
             print("[warn] skipped %s: %s" % (sid, e))
-        if i % 25 == 0:
-            print("   ... %d/%d" % (i, len(found)))
+
+    # what an earlier export left here and this computer no longer has stays listed:
+    # the folder may be its only copy
+    listed = {e["sessionId"] for e in manifest} | {os.path.splitext(os.path.basename(p))[0] for _, p, _ in found}
+    for ent in _old_manifest(out_dir):
+        if ent["sessionId"] in listed or ent.get("cloudSessionId") in {c for c, _ in clouds} \
+                or not os.path.isfile(os.path.join(out_dir, ent["bundle"])):
+            continue
+        if not ent.get("cloudSessionId"):
+            ent["noRecord"] = not csp.find_record_by_cli(ent["sessionId"], args.app_store)[0]
+            print("[keep] %s is no longer on this computer; its bundle stays" % ent["sessionId"])
+        manifest.append(ent)
+        cwds.setdefault(ent["cwd"], 1)
+        kept += 1
 
     for cid, folder in clouds:
         zpath = os.path.join(out_dir, cid + '.zip')
@@ -203,23 +247,28 @@ def do_export_all(args):
             manifest.append({"sessionId": sid, "project": csp.enc_project(folder), "cwd": folder,
                              "bundle": os.path.basename(zpath), "cloudSessionId": cid})
             cwds[folder] = cwds.get(folder, 0) + 1
+        except csp.Abort:
+            raise
         except SystemExit as e:
             print("[warn] cloud session %s skipped: %s" % (cid, e))
 
-    with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as fh:
-        json.dump(manifest, fh, ensure_ascii=False, indent=2)
-
     tmpl = dict((c, "<FILL IN destination path>") for c in sorted(cwds))
     tmpl_path = os.path.join(out_dir, 'path-map.template.json')
-    with open(tmpl_path, 'w', encoding='utf-8') as fh:
-        json.dump(tmpl, fh, ensure_ascii=False, indent=2)
+    with csp.disk_full_guard(out_dir):
+        with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as fh:
+            json.dump(manifest, fh, ensure_ascii=False, indent=2)
+        with open(tmpl_path, 'w', encoding='utf-8') as fh:
+            json.dump(tmpl, fh, ensure_ascii=False, indent=2)
 
-    export_extras(home, out_dir)
-    export_app_profile(out_dir, args.app_store)
-    if args.with_config:
-        export_config(home, out_dir, args.app_store)
+        export_extras(home, out_dir)
+        export_app_profile(out_dir, args.app_store)
+        if args.with_config:
+            export_config(home, out_dir, args.app_store)
 
     print("\n[ok] %d bundles -> %s" % (len(manifest), out_dir))
+    missing = len(found) + len(clouds) + kept - len(manifest)
+    if missing:
+        print("[warn] %d session(s) are NOT in it; see the [warn] lines above" % missing)
     print("[ok] fill in %s and pass it to import-all --path-map" % tmpl_path)
 
 
@@ -265,6 +314,15 @@ def do_import_all(args):
         print("[info] faithful mode: ids preserved; records and sidebar"
               " come from the source")
     if not args.dry_run:
+        sizes = [csp.bundle_size(os.path.join(src_dir, e['bundle'])) for e in manifest if remap(e['cwd'])]
+        csp.require_space(home, sum(sizes))
+        csp.job.start(sum(sizes))
+        # a wrong password has to show before anything is touched, not half way
+        for name in [e['bundle'] for e in manifest] + [EXTRAS_ZIP, PROFILE_ZIP, CONFIG_ZIP]:
+            path = os.path.join(src_dir, name)
+            if os.path.isfile(path) and zipfile.is_zipfile(path):
+                with csp.open_zip(path):
+                    pass
         ensure_retention(home, args.retention_days)
 
     ok = fail = 0
@@ -295,10 +353,18 @@ def do_import_all(args):
             # a cloud session has no record in the source's app profile, so even in
             # faithful mode it gets one made, or it would never show up
             app_store=args.app_store,
-            no_app_index=args.no_app_index or (faithful and not ent.get('cloudSessionId')),
+            no_app_index=args.no_app_index or (
+                faithful and not ent.get('cloudSessionId') and not ent.get('noRecord')),
+            skip_existing=not (args.keep_id or faithful),
             index_all=args.index_all,
             bump_version=False, no_sidecar=False, with_history=args.with_history,
             dry_run=False)
+        if ns.keep_id and glob.glob(os.path.join(glob.escape(home), 'projects', '*', ent['sessionId'] + '.jsonl')):
+            # it may have gone further here than in the bundle: never write over it
+            print("[skip] %s is already on this computer" % ent['sessionId'])
+            csp.job.advance(csp.bundle_size(bundle))
+            ok += 1
+            continue
         # snapshot the destination so the deep rewrite only ever touches the
         # file this import created -- sessions already there are not ours
         dest = os.path.join(home, 'projects', csp.enc_project(target))
@@ -308,7 +374,10 @@ def do_import_all(args):
             after = set(os.listdir(dest)) if os.path.isdir(dest) else set()
             _deep_rewrite_files(dest, sorted(after - before), rewrite)
             ok += 1
-        except SystemExit as e:
+        except csp.Abort as e:
+            sys.exit("%s\n        %d of %d sessions were imported and stay; settings and sidebar were "
+                     "not touched." % (e, ok, len(manifest)))
+        except (SystemExit, OSError, EOFError, zipfile.BadZipFile, zlib.error) as e:
             print("[warn] failed %s: %s" % (ent['sessionId'], e))
             fail += 1
         if i % 25 == 0:
@@ -385,7 +454,6 @@ def export_config(home, out_dir, app_store=None):
     the bundle tends to end up on an external disk. Whoever asks for it is told
     what travelled along.
     """
-    import zipfile
     path = os.path.join(out_dir, CONFIG_ZIP)
     home_dir = os.path.expanduser('~')
     prof = csp.app_profile_dir(app_store)
@@ -403,7 +471,7 @@ def export_config(home, out_dir, app_store=None):
         except Exception:
             pass
 
-    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+    with csp.atomic_zip(path) as z:
         for fn in CONFIG_HOME_FILES:
             store(z, os.path.join(home_dir, fn), 'home/' + fn)
         for fn in CONFIG_CLAUDE_FILES:
@@ -424,14 +492,13 @@ def export_config(home, out_dir, app_store=None):
 
 def import_config(home, src_dir, rewrite, app_store=None, dry=False):
     """Restore the configuration, rewriting the paths it holds."""
-    import zipfile
     path = os.path.join(src_dir, CONFIG_ZIP)
     if not os.path.isfile(path):
         return 0
     home_dir = os.path.expanduser('~')
     prof = csp.app_profile_dir(app_store)
     n = 0
-    with zipfile.ZipFile(path) as z:
+    with csp.open_zip(path) as z:
         for name in z.namelist():
             if name.startswith('home/'):
                 dest = os.path.join(home_dir, name[len('home/'):])
@@ -459,10 +526,9 @@ def import_config(home, src_dir, rewrite, app_store=None, dry=False):
 
 def export_extras(home, out_dir):
     """Bundle per-project extra dirs + home-level files into _extras.zip."""
-    import zipfile
     path = os.path.join(out_dir, EXTRAS_ZIP)
     n = 0
-    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+    with csp.atomic_zip(path) as z:
         proj_root = os.path.join(home, 'projects')
         for proj in sorted(os.listdir(proj_root)) if os.path.isdir(proj_root) else []:
             for sub in PROJECT_EXTRA_DIRS:
@@ -512,7 +578,6 @@ def export_app_profile(out_dir, app_store=None):
     "Pinned" (measured). All of them point at the record's 'local_<uuid>' id, so
     the import has to preserve the ids (--keep-id).
     """
-    import zipfile
     base, _, _ = csp.find_record_dir(app_store)
     if not base:
         bases = csp.candidate_app_store_bases(app_store)
@@ -525,7 +590,7 @@ def export_app_profile(out_dir, app_store=None):
     path = os.path.join(out_dir, PROFILE_ZIP)
     n_rec = n_ls = n_idb = 0
     info = {"platform": sys.platform, "accounts": []}
-    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+    with csp.atomic_zip(path) as z:
         for root, _, files in os.walk(base):
             for fn in files:
                 if not (fn.startswith('local_') and fn.endswith('.json')):
@@ -629,7 +694,6 @@ def import_app_profile(src_dir, remap, app_store=None, dry=False,
     another of a different length would corrupt the record. The paths a session
     actually uses come from the local_*.json, which is rewritten.
     """
-    import zipfile
     src = os.path.join(src_dir, PROFILE_ZIP)
     if not os.path.isfile(src):
         return 0, 0
@@ -649,7 +713,7 @@ def import_app_profile(src_dir, remap, app_store=None, dry=False,
     idb_root = os.path.join(csp.app_profile_dir(app_store), 'IndexedDB')
     idb_ready = set()
     unreadable = []
-    with zipfile.ZipFile(src) as z:
+    with csp.open_zip(src) as z:
         for name in z.namelist():
             if name.startswith('records/') and name.endswith('.json'):
                 raw = z.read(name)
@@ -723,13 +787,12 @@ def import_extras(home, src_dir, rewrite, remap_slug, plain_rewrite=None):
     Restore _extras.zip, remapping project slugs and rewriting paths inside
     text files. Never overwrites an existing file on the target.
     """
-    import zipfile
     path = os.path.join(src_dir, EXTRAS_ZIP)
     if not os.path.isfile(path):
         print("[info] sem %s no bundle (nada a restaurar)" % EXTRAS_ZIP)
         return 0
     written = skipped = 0
-    with zipfile.ZipFile(path) as z:
+    with csp.open_zip(path) as z:
         for info in z.infolist():
             if info.is_dir():
                 continue
@@ -810,17 +873,24 @@ def _deep_rewrite_files(dest_dir, names, rewrite):
     top-level file) but the history inside the log was wrong.
     """
     def one(p, label):
+        # line by line (a JSON line never spans two), into a file swapped in at the end
+        part, changed = os.path.join(os.path.dirname(p), uuid.uuid4().hex[:12] + ".part"), False
         try:
-            with open(p, encoding='utf-8') as fh:
-                txt = fh.read()
-            new = rewrite(txt)
-            if new != txt:
-                with open(p, 'w', encoding='utf-8', newline='\n') as fh:
-                    fh.write(new)
+            with open(p, encoding='utf-8') as fh, \
+                    open(part, 'w', encoding='utf-8', newline='\n') as out:
+                for ln in fh:
+                    new = rewrite(ln)
+                    changed = changed or new != ln
+                    out.write(new)
+            if changed:
+                os.replace(part, p)
         except UnicodeDecodeError:
             pass          # binary in the sidecar (pdf, jpg): nothing to rewrite
         except Exception as e:
             print("[warn] rewrite failed on %s: %s" % (label, e))
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
 
     for fn in names:
         p = os.path.join(dest_dir, fn)
@@ -884,7 +954,13 @@ def main():
     pi.add_argument('--dry-run', action='store_true')
     pi.set_defaults(func=do_import_all)
 
+    for p in (pe, pi):
+        p.add_argument('--password', action='store_true',
+                       help='protect the bundles / open protected ones (asked for, or from'
+                            ' CCEI_PASSWORD; needs: pip install pyzipper)')
     args = ap.parse_args()
+    if getattr(args, 'password', False):
+        csp.job.password = csp.ask_password(confirm=args.cmd == 'export-all')
     if not getattr(args, 'func', None):
         ap.print_help()
         sys.exit(2)

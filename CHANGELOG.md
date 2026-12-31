@@ -5,6 +5,85 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Backup page**: keeps a folder up to date, says what it is missing, frees space on
+  this computer once the copy is checked byte for byte, and brings sessions back
+  unchanged.
+- **Save as a web page**: a conversation as one `.html` file, without Claude.
+- The Import page shows what each `.zip` holds, and skips the sessions already on
+  the computer (`import --skip-existing`).
+- Warns when Claude is open during an import; dialogs reopen in the last folder.
+- **Cloud sessions are found without pasting links**, when the desktop app has
+  shown them on this computer: it leaves their ids, and often a title or a
+  repository, in its Local Storage and IndexedDB. `list-cloud` prints them, the
+  Cloud page lists them (several can be exported at once), and the migration can
+  add them all. No credentials are read and nothing is sent, so a session never
+  opened here is not found. **Find the names** gives the untitled ones a name,
+  taken from their first request.
+- **A claude.ai/code page saved in a browser** can be opened on the Cloud page (or
+  `list-cloud --page`), for the sessions the desktop app has not shown and for the
+  real titles.
+- The sessions of a project are grouped in the Export and Cloud lists; selecting
+  the project selects all of them. A worktree made by Claude counts as its
+  project; a cloud session goes by its project, else its repository's name.
+- **Choose in Claude Code's own list**: `export-cloud --interactive` without a
+  session, or the button on the Cloud page (Windows).
+- **An interrupted export continues where it stopped.** Bundles already in the
+  folder are kept when the session has not changed since; every bundle is read
+  back before it counts as done.
+- **Password-protected zips** (AES-256): `--password`, or the option next
+  to the export buttons. Optional, and the one thing that needs a module
+  (`pip install pyzipper`). `manifest.json` and `path-map.template.json` stay
+  readable, and so do the file names inside the zips.
+- **The window was redesigned**: a side menu, light and dark themes (following the
+  system), sharp text on scaled displays, the migration split into its two steps,
+  and a log that stays folded until something goes wrong. Errors say why in the
+  dialog, and a protected zip asks for its password.
+- **The GUI** has a progress bar and a Cancel button, a session list with size,
+  date, search, sorting and archived sessions, and a French interface (picked
+  from the system, switched in Settings, or `CCEI_LANG=fr|en`).
+
+### Fixed
+
+- **Restoring everything in faithful mode wrote over sessions that already existed**,
+  with an older version if they had gone on since. They are skipped now.
+- **Exporting everything to the same folder again dropped the sessions no longer on
+  the computer from the manifest**, so they could not be restored.
+- Exporting a cloud session again made a second `.zip`; the first is updated now,
+  and only if something was said since. Notices added by Claude Code 2.1.358 no
+  longer end up in the bundle.
+- Cloud exports show their progress, and no longer flash console windows.
+- **`export-cloud` failed with recent versions of Claude Code** (seen with
+  2.1.358), which refuse to run outside a checkout of the session's repository.
+  A shallow clone in the scratch folder now serves; its own settings and hooks
+  are not applied.
+- The copy of Claude Code shipped with the desktop app was not found when it sits
+  one folder deeper (`claude-code/<version>/<build>/`).
+- **Forked sessions overwrote each other when ids were kept** (`--keep-id`, and
+  `--faithful`, which the GUI uses to restore a whole install). A fork's first
+  lines carry the id of the session it came from, and the import went by those;
+  it now goes by the file name, which is what the app's records point at.
+- **Importing a large session needed several times its size in memory, and room
+  for a second copy in the temp folder.** Bundles are now read as a stream.
+- **A full disk or an error during an import left half a session.** The room is
+  checked first, and a session is moved into place only once complete.
+- **The Import and Cloud tabs ignored the folders set by hand** in the Export tab.
+- **No sessions found on Windows installs that keep their profile in
+  `%LOCALAPPDATA%\Claude-Data\<install id>`.** That location is now detected.
+- **A full disk left a broken `.zip` and a bare `[Errno 28]`.** Bundles are
+  written to a `.part` file and renamed when complete, the export stops with a
+  clear message, and it says how many sessions were saved.
+- Exporting into Claude's own session folders is refused, and the GUI asks
+  first when the sessions may not fit on the chosen drive.
+- Saving several sessions no longer overwrites a `.zip` from an earlier export
+  when two sessions share a title.
+- Exporting reads transcripts line by line instead of loading them whole.
+- The GUI log fills in while a job runs, and the Migrate buttons are disabled
+  meanwhile, so two jobs cannot run at once.
+
 ## [1.7.0] - 2026-10-07
 
 ### Added

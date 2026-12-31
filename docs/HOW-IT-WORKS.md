@@ -105,6 +105,7 @@ into the package container. The tool probes both locations.
 |---|---|
 | Windows Win32 | `%APPDATA%\Claude\claude-code-sessions` |
 | Windows MSIX/Store | `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code-sessions` |
+| Windows `Claude-Data` profile (seen 2026-12-31, bundled Claude Code 2.1.355) | `%LOCALAPPDATA%\Claude-Data\<install id>\claude-code-sessions` |
 | macOS | `~/Library/Application Support/Claude/claude-code-sessions` |
 | Linux | `~/.config/Claude/claude-code-sessions` |
 

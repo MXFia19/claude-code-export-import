@@ -51,7 +51,7 @@ anything wrong.
 | | Verified against |
 |---|---|
 | Claude Desktop | 1.40609.x (Linux), and the Win32 + MSIX/Store builds of the same era |
-| Python | 3.8+ (standard library only) — CI runs 3.8 and 3.12 |
+| Python | 3.8+ (standard library only; `pyzipper` only for password-protected zips) — CI runs 3.8 and 3.12 |
 | Platforms | Linux, Windows, macOS |
 
 Practical consequence: **run `--dry-run` first and back up `~/.claude` before a
@@ -73,7 +73,8 @@ is the fastest way to tell a real breakage from a mapping mistake.
 (`claude-code-export-import-cli-win-x64.exe` or `claude-code-export-import-cli-linux-x64`) and use it like the commands below,
 replacing `python claude_session_port.py` with the `.exe`.
 
-**From source** (any OS, Python 3.8+, standard library only — no dependencies):
+**From source** (any OS, Python 3.8+, standard library only — no dependencies,
+except `pip install pyzipper` if you want password-protected zips):
 
 ```bash
 git clone https://github.com/Dangelo123/claude-code-export-import
@@ -135,16 +136,52 @@ auto-detects the target app store + the logged-in account folder, and writes
 
 Use `--dry-run` on either command to preview without writing.
 
+#### Backup
+
+The **Backup** page keeps a folder of your choice up to date, on another drive for
+example. It shows which sessions are saved, changed since, or only in the backup;
+**Update the backup** writes only what changed. It is the folder `batch.py
+export-all` writes, so it can also be restored on another computer.
+
+**Free up space** deletes the selected sessions from this computer. It asks for
+Claude to be closed, takes only sessions that are up to date in the backup, and
+compares each one with its copy byte for byte first. The backup is then the only
+copy; **Bring back** imports them again, unchanged and under the same id.
+
+#### Web pages
+
+**Save as a web page** (Export page) writes the conversation as one `.html` file, to
+read without Claude. Tools show as one line each; their results are left out. Read
+it before sharing it: it holds whatever was said.
+
+#### Importing twice
+
+An import skips a session when this computer already holds the whole conversation
+(an option on the Import page; `--skip-existing` on the command line).
+
 #### Cloud sessions (`export-cloud`)
 
 A session that ran in the cloud (claude.ai/code, or **Cloud** picked in the
 desktop app) has no local transcript, so there is nothing for `export` to read.
 `export-cloud` pulls it down first with Claude Code's own `claude --teleport`,
-then bundles it like any other session. In the GUI it is the **Export a cloud
-session** tab: paste the session's link, pick the project folder it should
-belong to, save.
+then bundles it like any other session. In the GUI it is the **Cloud sessions**
+page: select sessions in the list (or paste a link), pick the project folder they
+should belong to, save.
+
+The list shows the cloud sessions **the desktop app has displayed on this
+computer**: it leaves their ids, and sometimes a title or a repository, in its
+own files. No credentials are read and nothing is sent, but the list can be
+incomplete, and an update of the app can break it. `list-cloud` prints it.
+
+For the others, with their real titles: open claude.ai/code in your browser,
+scroll the list of sessions to its end, save the page (Ctrl+S) and open that file
+on the Cloud page (or `list-cloud --page FILE`). Only the session links and the
+text in them are read. The file itself may hold details of your account: do not
+share it. Sessions inside a project are not on that page. Or paste a link, or use **Choose in Claude Code** (Windows), which opens
+Claude Code's own list in a terminal.
 
 ```bash
+python claude_session_port.py list-cloud
 python claude_session_port.py export-cloud <session_...|claude.ai/code URL> --cwd <its project folder> --title "Its name"
 ```
 
@@ -154,14 +191,20 @@ python claude_session_port.py export-cloud <session_...|claude.ai/code URL> --cw
 - It runs unattended: the teleport in print mode, inside an empty scratch
   folder, with no model turn. Your checkouts are not touched, uncommitted
   changes or not; `--cwd` (default: the current folder) only names the project
-  the session will belong to, typically your clone of its repository.
+  the session will belong to, typically your clone of its repository. Recent
+  versions of Claude Code insist on a checkout of the session's repository; a
+  shallow clone in the scratch folder then serves, so `git` must be able to read
+  that repository from GitHub.
 - The bundle holds the cloud conversation only; the teleport's notices and the
   `/exit` are left out (`--keep-teleport-tail` keeps them).
 - The cloud title is not in the transcript: pass `--title` to keep it in the
-  sidebar after import.
+  sidebar after import. Without it, the session is named after its first request;
+  **Find the names** on the Cloud page does the same for the untitled ones in the
+  list.
 - `--interactive` opens the teleport in your terminal instead, inside `--cwd`,
   which must then be a clean checkout of the session's repository; type `/exit`
-  when it says *Session resumed*. The local copy stays there to be resumed.
+  when it says *Session resumed*. Leave the session out to choose from Claude
+  Code's own list. The local copy stays there to be resumed.
 - Only sessions that ran in Anthropic's cloud come down with their
   conversation. One that ran on a computer serving Remote Control teleports
   empty; export it on that computer with `export` instead.
@@ -344,6 +387,7 @@ with come from `local_*.json`, which *is* rewritten.
 |---|---|
 | Windows (Win32 install) | `%APPDATA%\Claude\claude-code-sessions` |
 | Windows (MSIX / Store) | `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code-sessions` |
+| Windows (`Claude-Data` profile) | `%LOCALAPPDATA%\Claude-Data\<install id>\claude-code-sessions` |
 | macOS | `~/Library/Application Support/Claude/claude-code-sessions` |
 | Linux | `~/.config/Claude/claude-code-sessions` |
 

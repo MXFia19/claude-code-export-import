@@ -426,7 +426,7 @@ class GuiTabs(unittest.TestCase):
         gui.filedialog.asksaveasfilename = lambda **kw: os.path.join(tempfile.gettempdir(), 'x.zip')
         gui.messagebox.showinfo = lambda *a, **kw: None
         self.app = gui.App(self.root)
-        self.app._busy_run = lambda work, *a: work()          # run it right here, not in a thread
+        self.app._busy_run = lambda work, *a, **kw: work()          # run it right here, not in a thread
 
     def tearDown(self):
         gui = self.gui
@@ -436,7 +436,7 @@ class GuiTabs(unittest.TestCase):
     def test_cloud_tab(self):
         self.app.cloud_id_var.set('https://claude.ai/code/session_01XYZ?from=cli')
         self.app.cloud_dir_var.set(tempfile.gettempdir())
-        self.app.cloud_title_var.set('My task')
+        self.app.cloud_rows = [{'id': 'session_01XYZ', 'title': 'My task', 'repo': None, 'last': 0}]
         self.app._do_export_cloud()
         self.assertEqual((self.seen['session'], self.seen['cwd'], self.seen['title']),
                          ('session_01XYZ', tempfile.gettempdir(), 'My task'))
@@ -445,6 +445,7 @@ class GuiTabs(unittest.TestCase):
 
     def test_migrate_tab_cloud_list(self):
         self.app.mig_out_var.set(tempfile.gettempdir())
+        self.app.mig_cloud_on.set(True)
         self.app.mig_cloud_text.insert('1.0', 'session_01A\nsession_01B | /work/b')
         self.app.mig_cloud_dir_var.set('/work/default')
         self.app._do_export_all()

@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install pyinstaller
+      - run: pip install pyinstaller pyzipper
       - name: Build CLI
         run: pyinstaller --onefile --console --name claude-code-export-import-cli-win-x64 claude_session_port.py
       - name: Build GUI
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install pyinstaller
+      - run: pip install pyinstaller pyzipper
       - name: Build GUI (.app, universal2 = Intel + Apple Silicon)
         run: pyinstaller --windowed --target-arch universal2 --name claude-code-export-import-gui gui.py
       - name: Build CLI (universal2)
@@ -74,7 +74,7 @@ jobs:
           python-version: '3.12'
       - name: Tk (the GUI needs it present at build time to be bundled)
         run: sudo apt-get update && sudo apt-get install -y python3-tk
-      - run: pip install pyinstaller
+      - run: pip install pyinstaller pyzipper
       - name: Build CLI
         run: pyinstaller --onefile --console --name claude-code-export-import-cli-linux-x64 claude_session_port.py
       - name: Build GUI
